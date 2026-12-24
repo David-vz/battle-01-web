@@ -98,9 +98,36 @@ function busiest(events, from, to, frames) {
   return Object.values(out).sort((a, b) => b.wall - a.wall).slice(0, 8);
 }
 
+// On Windows the browser gives no recording away. So Windows is asked, five times a second, how long every thread of the page's process and of the
+// graphics process has been on a processor so far. In both the oldest thread is the one that counts. The graphics process's others play graphics card.
+const ASK = `$ErrorActionPreference='SilentlyContinue'; $kinds=@{}; $round=0
+while($true){
+  if($round++ % 15 -eq 0){ Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | ForEach-Object { if($_.CommandLine -match '--type=(renderer|gpu-process)'){ $kinds[[int]$_.ProcessId]=$Matches[1] } } }
+  $t=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $out=@()
+  foreach($p in @($kinds.Keys)){ foreach($h in (Get-Process -Id $p).Threads){ $out += "$($kinds[$p])/$p/$($h.Id)/$($h.StartTime.Ticks)/$([int]$h.TotalProcessorTime.TotalMilliseconds)" } }
+  [Console]::Out.WriteLine("$t " + ($out -join ' ')); Start-Sleep -Milliseconds 200
+}`;
+function watch() {
+  const rows = [], kid = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", ASK], { stdio: ["ignore", "pipe", "ignore"] }); let rest = "";
+  kid.stdout.on("data", d => { rest += d; const lines = rest.split(/\r?\n/); rest = lines.pop(); for (const l of lines) { const [t, ...all] = l.trim().split(" "); if (+t) rows.push({ t: +t, all: all.map(x => x.split("/")).filter(x => x.length === 5) }); } });
+  return { rows, stop: () => kid.kill() };
+}
+// Milliseconds of processor time between two moments: the page's thread, the graphics thread, and everybody else in the graphics process.
+function used(rows, from, to) {
+  const at = t => { let b = rows.findIndex(r => r.t >= t); if (b < 1) b = b < 0 ? rows.length - 1 : 1; const [r, q] = [rows[b - 1], rows[b]], part = Math.min(1, Math.max(0, (t - r.t) / (q.t - r.t))), out = {};
+    const old = Object.fromEntries(r.all.map(x => [x[1] + "/" + x[2], +x[4]])); for (const x of q.all) { const id = x[1] + "/" + x[2], was = old[id] ?? 0; out[id] = { kind: x[0], pid: x[1], born: BigInt(x[3]), ms: was + (+x[4] - was) * part }; } return out; };
+  if (rows.length < 3) return null;
+  const a = at(from), b = at(to), by = {};
+  for (const [id, x] of Object.entries(b)) (by[x.pid] ??= { kind: x.kind, threads: [] }).threads.push({ born: x.born, ms: x.ms - (a[id]?.ms ?? 0) });
+  const out = { page: 0, graphics: 0, card: 0 };
+  for (const p of Object.values(by)) { p.threads.sort((x, y) => (x.born < y.born ? -1 : 1)); const [main, ...rest] = p.threads.map(t => t.ms); if (p.kind === "renderer") out.page = Math.max(out.page, main); else { out.graphics += main; out.card += rest.reduce((x, y) => x + y, 0); } }
+  return out;
+}
+
 async function measure(build, map, port) {
   const server = await serve(build), it = await open(`${server.address}?bench&fresh&quick&maps=${map}&seed=${7 + (globalThis.turn || 0)}`, port);
   try {
+    const windows = process.platform === "win32" && watch(); if (windows) it.watch = windows;
     const tape = await record(it.browser, ["toplevel", "blink.user_timing"]);
     await it.page.value("performance.mark('zero:' + Date.now())");
     while (!server.report) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(500); }
@@ -112,11 +139,13 @@ async function measure(build, map, port) {
     const mark = events.findLast(e => String(e.name).startsWith("zero:")), zero = mark ? mark.ts - 1000 * +mark.name.slice(5) : 0;
     let threads = []; const m = server.report.maps[0], rows = [...m.worst.map((r, k) => ["place " + (k + 1), r]), ["play", m.play]].map(([name, r]) => {
       const n = r.full.ms.length, at = t => t * 1e6 + zero, g = work(events, "CrGpuMain", at(r.from), at(r.to)), p = work(events, "CrRendererMain", at(r.from), at(r.to));
+      const u = windows && used(windows.rows, r.from * 1000, r.to * 1000);
+      if (u) return { name, frames: n, frame: r.ms.mean, middle: r.ms.mid, slow: r.ms.slow, page: r.work?.mean, drawing: r.drawing.mean, graphics: u.graphics / n, page_own: u.page / n, card_own: u.card / n, card: r.card?.mean, draws: r.draws.mid, triangles: r.triangles.mid };
       if (name === "play") threads = busiest(events, at(r.from), at(r.to), n);
       return { name, frames: n, frame: r.ms.mean, middle: r.ms.mid, slow: r.ms.slow, page: r.work?.mean, drawing: r.drawing.mean, graphics: g.own / n, graphics_wall: g.wall / n, page_own: p.own / n, card: r.card?.mean, draws: r.draws.mid, triangles: r.triangles.mid };
     });
     return { build: basename(build), map: +map, version: it.version, card: server.report.card, title: server.report.title_ms, start: m.first.ms, after: m.first.then_worst_ms, again: m.again.ms, rows, threads };
-  } finally { await it.stop(); server.stop(); }
+  } finally { it.watch?.stop(); await it.stop(); server.stop(); }
 }
 
 // Which kinds of command keep the graphics thread busy in a heavy place: every command timed. The timing itself costs, so only compare them with each other.
@@ -154,9 +183,10 @@ if (process.env.DETAIL !== "only") for (const map of maps.split(",")) for (const
     if (!all.length) say(`${r.version}   ${r.card}`);
     all.push(r);
     say(""); say(`build ${r.build}, map ${r.map}:   title after ${f(r.title / 1000, 1)} s, a round starts in ${f(r.start, 1, 0)} ms, slowest frame after it ${f(r.after, 1, 0)} ms`);
-    say("            frame ms   slow 1%   page ms   drawing  graphics    (wall)     draws triangles");
-    for (const w of r.rows) say(w.name.padEnd(10) + f(w.frame, 10) + f(w.slow, 10) + f(w.page, 10) + f(w.drawing, 10) + f(w.graphics, 10) + f(w.graphics_wall, 10) + f(w.draws, 10, 0) + f(w.triangles, 10, 0));
-    say("threads at work in play, ms a frame (on the processor / with waiting): " + r.threads.map(t => `${t.thread} ${t.own.toFixed(1)}/${t.wall.toFixed(1)}`).join(", "));
+    say("                 one frame, ms         on the processor, ms");
+    say("            frame ms   slow 1%  | page thread  graphics thread  (card)  |  page ms   drawing     draws triangles");
+    for (const w of r.rows) say(w.name.padEnd(10) + f(w.frame, 10) + f(w.slow, 10) + "  |" + f(w.page_own, 12) + f(w.graphics, 17) + f(w.card_own, 8) + "  |" + f(w.page, 9) + f(w.drawing, 10) + f(w.draws, 10, 0) + f(w.triangles, 10, 0));
+    if (r.threads.length) say("threads at work in play, ms a frame (on the processor / with waiting): " + r.threads.map(t => `${t.thread} ${t.own.toFixed(1)}/${t.wall.toFixed(1)}`).join(", "));
   } catch (e) { bad = 1; say(`build ${basename(build)}, map ${map}: FAIL ${e.message}`); }
   writeFileSync(join(out, "speed.json"), JSON.stringify(all));
 }
