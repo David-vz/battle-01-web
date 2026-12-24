@@ -48,22 +48,23 @@ async function connect(address) {
   return me;
 }
 
-async function open(address, port, first = async () => {}) {
-  const home = mkdtempSync(join(tmpdir(), "speed-"));
+async function open(address, port, first = async () => {}, own = {}) {
+  const home = own.home || mkdtempSync(join(tmpdir(), "speed-"));
   const angle = process.env.ANGLE || (process.platform === "darwin" ? "metal" : "d3d11-warp");
   const kid = spawn(chrome, ["--headless=new", "--mute-audio", "--no-first-run", "--window-size=1280,807", `--use-angle=${angle}`, "--ignore-gpu-blocklist", "--disable-gpu-watchdog",
     "--autoplay-policy=no-user-gesture-required", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-    "--disable-frame-rate-limit", "--disable-gpu-vsync", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, "about:blank"], { stdio: "ignore" });
+    "--disable-frame-rate-limit", "--disable-gpu-vsync", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, ...(own.more || []), "about:blank"], { stdio: "ignore" });
   let tab, whole;
   for (let k = 0; k < 120 && !tab; k++) { await wait(250); try { tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page"); whole = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); } catch {} }
   if (!tab) throw new Error("Chrome didn't start");
   const page = await connect(tab.webSocketDebuggerUrl), browser = await connect(whole.webSocketDebuggerUrl), errors = [];
   page.heard = d => { if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text); if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(d.params.args.map(a => a.value ?? a.description).join(" ").slice(0, 400)); };
   await page.ask("Runtime.enable"); await page.ask("Page.enable");
-  const stop = async () => { kid.kill(); await wait(1000); try { rmSync(home, { recursive: true, force: true }); } catch {} };
+  const stop = async () => { kid.kill(); await wait(1000); if (!own.home) try { rmSync(home, { recursive: true, force: true }); } catch {} };
+  const leave = async () => { let gone = false; kid.once("exit", () => gone = true); browser.ask("Browser.close"); for (let k = 0; k < 80 && !gone; k++) await wait(100); if (!gone) kid.kill(); await wait(1000); };
   await first(page, browser);
   await page.ask("Page.navigate", { url: address });
-  return { page, browser, errors, stop, version: whole.Browser };
+  return { page, browser, errors, stop, leave, version: whole.Browser };
 }
 
 // The browser's own recording of what its threads do.
@@ -202,9 +203,28 @@ async function first(build, port, list) {
   } finally { await it.stop(); server.stop(); }
 }
 
+// What the browser keeps of the programs it built: a first visit, a second one in the same browser, and one after the browser was closed and started again.
+// CACHE=<kB> makes more room for them than a browser usually has (6 MB).
+async function visits(build, port) {
+  TRY.waits = WAITS;
+  const server = await serve(build.split("+")[0] + "+waits"), home = mkdtempSync(join(tmpdir(), "speed-")), kb = process.env.CACHE, own = { home, more: kb ? [`--gpu-program-cache-size-kb=${kb}`, `--gpu-disk-cache-size-kb=${kb}`] : [] };
+  const address = `${server.address}?bench&fresh&quick&maps=0&seed=9`;
+  const title = async it => { const over = "(() => { const s = document.getElementById('status'); return location.href !== 'about:blank' && window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()";
+    for (;;) { const t = await it.page.value(over); if (it.errors.length) throw new Error(it.errors[0]); if (t) { const w = JSON.parse(await it.page.value("JSON.stringify({by: waits.by, programs: waits.programs.length})")); await wait(4000); return [t, w]; } if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(200); } };
+  const tell = (name, [t, w]) => say(`${name.padEnd(44)} title after ${f(t / 1000, 6)} s, ${f(w.programs, 4, 0)} programs, the page waited ${f(Object.values(w.by).reduce((s, o) => s + o.ms, 0) / 1000, 6)} s for WebGL`);
+  let it;
+  try {
+    say(""); say(`build ${basename(build)}, room for programs: ${kb ? kb / 1024 + " MB" : "what Chrome gives (6 MB)"}`);
+    it = await open(address, port, undefined, own); tell("first visit", await title(it));
+    await it.page.ask("Page.navigate", { url: "about:blank" }); await wait(1500); await it.page.ask("Page.navigate", { url: address }); await wait(500); tell("again in the same browser", await title(it));
+    await it.leave(); it = await open(address, port + 1, undefined, own); tell("after closing and opening the browser", await title(it));
+  } finally { await it?.stop(); server.stop(); try { rmSync(home, { recursive: true, force: true }); } catch {} }
+}
+
 const all = [], f = (x, n = 8, d = 1) => (x == null ? "" : x.toFixed(d)).padStart(n); let port = 9500, bad = 0;
 if (process.env.START) for (const build of builds) try { const a = await first(build, port++), b = await first(build, port++, [...new Map(a.programs.map(p => [JSON.stringify(p.slice(0, 2)), p.slice(0, 2)])).values()]); say(""); say(`title after ${f(a.title / 1000, 1)} s before, ${f(b.title / 1000, 1)} s with it, ${f((b.title - b.early[2]) / 1000, 1)} s of them after the programs`); } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.stack}`); }
-if (!process.env.PROFILE && !process.env.START) for (const map of maps.split(",")) for (const build of builds) {
+if (process.env.VISITS) for (const build of builds) try { await visits(build, port); port += 2; } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.stack}`); }
+if (!process.env.PROFILE && !process.env.START && !process.env.VISITS) for (const map of maps.split(",")) for (const build of builds) {
   try {
     let r = null; for (let k = 0; k < 4 && !r; k++) r = await measure(build, map, port++);
     if (!r) throw new Error("the title was always on the same map");

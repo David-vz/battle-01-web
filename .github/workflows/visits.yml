@@ -1,0 +1,30 @@
+# Opens a published version of the game three times in Chrome on a Windows machine and says how long each start takes: does the browser keep what it has built?
+name: visits
+on:
+  workflow_dispatch:
+    inputs:
+      builds: { description: "Commits of this repo", default: "" }
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { room: ["", "1048576"] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Three visits
+        env:
+          BUILDS: ${{ inputs.builds || github.sha }}
+          CACHE: ${{ matrix.room }}
+        run: |
+          folders=()
+          for c in $BUILDS; do
+            git fetch -q --depth 1 origin "$c"
+            name=$(git log -1 --format=%s FETCH_HEAD | tr -cd 'A-Za-z0-9 ' | awk '{print $NF}')
+            mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; folders+=("builds/$name")
+          done
+          VISITS=1 node .github/speed.mjs out 0 "${folders[@]}"
