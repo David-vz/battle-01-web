@@ -2,7 +2,7 @@
 // Plays published builds of the game in this machine's Chrome, hidden and silent, and says what one frame costs.
 // The game measures itself when its page is opened with ?bench. This adds what the browser's own threads need for it:
 // on Windows the browser turns every graphics command into Direct3D on a thread of its own ("graphics" below), and that thread can be the brake.
-// ANGLE=d3d11-warp picks the way of drawing. DETAIL=1 also lists which kinds of command cost the most, DETAIL=only nothing else.
+// ANGLE=d3d11-warp picks the way of drawing. PROFILE=<profile.dll> says instead what the graphics thread is doing, by function (Windows only).
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -148,35 +148,26 @@ async function measure(build, map, port) {
   } finally { it.watch?.stop(); await it.stop(); server.stop(); }
 }
 
-// Which kinds of command keep the graphics thread busy in a heavy place: every command timed. The timing itself costs, so only compare them with each other.
-// The browser only does this for pages opened while it already records, so it records from the start and keeps just the end.
-async function detail(build, map, port) {
-  const server = await serve(build); let tape;
-  const it = await open(`${server.address}?bench&quick&maps=${map}&seed=8`, port, async (page, browser) => {
-    tape = await record(browser, ["blink.user_timing", "disabled-by-default-cb_command", "disabled-by-default-gpu.angle", "gpu.angle"], "short");
-    await page.ask("Page.addScriptToEvaluateOnNewDocument", { source: "(function f(){performance.mark('frame');const b=window.bench;if(b&&!b.count){b.count=[];const own=b.begin;b.begin=()=>{b.count.push(0);own()}}requestAnimationFrame(f)})()" });
-  });
+// What the graphics thread does at the heaviest place, by command and by function. Windows itself takes notes of it (profile/Program.cs).
+async function inside(build, map, port) {
+  const server = await serve(build);
+  const it = await open(`${server.address}?bench&maps=${map}&seed=8`, port, page => page.ask("Page.addScriptToEvaluateOnNewDocument",
+    { source: "(function f(){const b=window.bench;if(b&&!b.count){b.count=1;const own=b.begin;b.begin=()=>{b.count++;own()}}else requestAnimationFrame(f)})()" }));
+  const tool = (words, heard = () => {}) => new Promise((r, no) => { let text = ""; const kid = spawn("dotnet", [process.env.PROFILE, ...words], { stdio: ["ignore", "pipe", "inherit"] });
+    kid.stdout.on("data", d => { text += d; heard(text); }); kid.on("exit", c => (c ? no(new Error("the notes failed: " + text)) : r(text))); });
   try {
-    while (!(await it.page.value("(window.bench && bench.count || []).length") >= 3)) { if (server.report || Date.now() - started > LIMIT) throw new Error("no heavy place came"); await wait(40); }
-    await wait(+process.env.LOOK || 1000);
-    const events = await tape.stop(), shot = await it.page.ask("Page.captureScreenshot", { format: "jpeg", quality: 75 });
-    if (shot.data) writeFileSync(join(out, `${basename(build)}_map${map}.jpg`), Buffer.from(shot.data, "base64"));
-    const who = new Set(events.filter(e => e.ph === "M" && e.name === "thread_name" && e.args.name === "CrGpuMain").map(e => e.pid + "/" + e.tid)), sum = {}, stack = [];
-    const mine = events.filter(e => who.has(e.pid + "/" + e.tid) && "XBE".includes(e.ph)).sort((a, b) => a.ts - b.ts);
-    if (!mine.length) throw new Error("nothing recorded");
-    const from = mine[0].ts, to = mine.at(-1).ts, frames = Math.max(1, events.filter(e => e.name === "frame" && e.ts >= from && e.ts <= to).length);
-    const add = (name, us) => { const s = sum[name] ??= { n: 0, ms: 0 }; s.n++; s.ms += us / 1000; };
-    for (const e of mine) {
-      if (e.ph === "X") add(e.name, e.dur || 0);
-      if (e.ph === "B") stack.push(e);
-      if (e.ph === "E") { const b = stack.pop(); if (b) add(b.name, e.ts - b.ts); }
-    }
-    return { frames, kinds: Object.entries(sum).map(([name, s]) => ({ name, ...s })).sort((a, b) => b.ms - a.ms).slice(0, 60) };
+    while (!(await it.page.value("window.bench&&bench.count||0") >= 4)) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("no heavy place came"); await wait(100); }
+    const count = () => it.page.value("bench.from.length"), file = join(out, "notes.etl"); let from;
+    await tool(["record", file, "6"], text => { if (text.startsWith("recording")) from ??= count(); });
+    const frames = (await count()) - (await from);
+    await it.stop(); // Reading takes a while, and the machine has enough to do.
+    const text = await tool(["read", file, String(frames)]); rmSync(file, { force: true });
+    return text;
   } finally { await it.stop(); server.stop(); }
 }
 
 const all = [], f = (x, n = 8, d = 1) => (x == null ? "" : x.toFixed(d)).padStart(n); let port = 9500, bad = 0;
-if (process.env.DETAIL !== "only") for (const map of maps.split(",")) for (const build of builds) {
+if (!process.env.PROFILE) for (const map of maps.split(",")) for (const build of builds) {
   try {
     let r = null; for (let k = 0; k < 4 && !r; k++) r = await measure(build, map, port++);
     if (!r) throw new Error("the title was always on the same map");
@@ -190,12 +181,8 @@ if (process.env.DETAIL !== "only") for (const map of maps.split(",")) for (const
   } catch (e) { bad = 1; say(`build ${basename(build)}, map ${map}: FAIL ${e.message}`); }
   writeFileSync(join(out, "speed.json"), JSON.stringify(all));
 }
-if (process.env.DETAIL) for (const build of builds) {
-  try {
-    const d = await detail(build, maps.split(",")[0], port++);
-    writeFileSync(join(out, `${basename(build)}_kinds.json`), JSON.stringify(d));
-    say(""); say(`build ${basename(build)}: what the graphics thread does in one frame (${d.frames} frames, every command timed)`);
-    say("            ms    times  what"); for (const k of d.kinds.slice(0, 40)) say(f(k.ms / Math.max(d.frames, 1), 14, 3) + f(k.n / Math.max(d.frames, 1), 9) + "  " + k.name);
-  } catch (e) { say(`build ${basename(build)}: no details: ${e.message}`); }
+if (process.env.PROFILE) for (const build of builds) {
+  try { const text = await inside(build, maps.split(",")[0], port++); writeFileSync(join(out, `${basename(build)}_inside.txt`), text); console.log(`\nINSIDE ${basename(build)}\n${text}`); }
+  catch (e) { say(`build ${basename(build)}: nothing from inside: ${e.message}`); }
 }
 process.exit(bad);
