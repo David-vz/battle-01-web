@@ -1,0 +1,16 @@
+# What does each kind of WebGL command cost on a Windows machine? A page of its own, nothing of the game. See prices.mjs.
+name: prices
+on: { workflow_dispatch: {} }
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node .github/prices.mjs
