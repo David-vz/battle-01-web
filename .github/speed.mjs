@@ -9,18 +9,19 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-// Things to try in the page without a new build: TRY=corner. Direct3D gives a value that is the same all over a triangle through an extra step
+// Things to try in the page without a new build: <folder>+corner. Direct3D gives a value that is the same all over a triangle through an extra step
 // (a geometry shader), unless the page says that the first corner's value counts.
 const TRY = { corner: `<script>{const own=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(...a){const gl=own.apply(this,a),e=a[0]==="webgl2"&&gl&&gl.getExtension("WEBGL_provoking_vertex");if(e)e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);return gl}}</script>` };
 const [out, maps, ...builds] = process.argv.slice(2);
 const chrome = process.env.CHROME || ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const say = text => { console.log(text); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, "    " + text + "\n"); };
-const started = Date.now(), LIMIT = 1000 * (process.env.LIMIT || 420);
+const started = Date.now(), LIMIT = 1000 * (process.env.LIMIT || 900);
 mkdirSync(out, { recursive: true });
 
 // Serves a build. Its start page is told to count every frame as one sixtieth of a second, so every run shows the same frames.
-async function serve(folder) {
+async function serve(build) {
+  const [folder, trick] = build.split("+");
   const kinds = { html: "text/html", js: "text/javascript", wasm: "application/wasm", png: "image/png" }, me = {};
   const server = createServer((ask, answer) => {
     if (ask.method === "POST") { let text = ""; ask.on("data", d => text += d); ask.on("end", () => { me.report = JSON.parse(text); answer.writeHead(204).end(); }); return; }
@@ -29,7 +30,7 @@ async function serve(folder) {
     answer.writeHead(200, { "Content-Type": kinds[file.split(".").pop()] || "application/octet-stream" });
     // A picture of 160x90 dots, unless FULL=1: a machine without a graphics card fills the dots with its processor, and that would hide everything else.
     const small = process.env.FULL ? "" : "<script>for (const [k, v] of [['innerWidth', 160], ['innerHeight', 90]]) Object.defineProperty(window, k, {get: () => v});</script>";
-    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small + (TRY[process.env.TRY] || "")));
+    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small + (TRY[trick] || "")));
     createReadStream(file).pipe(answer);
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
