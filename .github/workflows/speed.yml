@@ -1,0 +1,38 @@
+# Plays published versions of the game in Chrome on a Windows machine and says what one frame costs.
+name: speed
+on:
+  workflow_dispatch:
+    inputs:
+      builds: { description: "Commits of this repo to compare, old first", default: "" }
+      maps: { description: "Maps, such as 0,3", default: "0" }
+      detail: { description: "1: also which commands cost the most", default: "" }
+  push:
+    paths: [".github/**"]
+permissions:
+  contents: read
+concurrency: { group: speed, cancel-in-progress: false }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Play
+        env:
+          BUILDS: ${{ inputs.builds || github.sha }}
+          MAPS: ${{ inputs.maps || '0' }}
+          DETAIL: ${{ inputs.detail }}
+        run: |
+          folders=()
+          for b in $BUILDS; do
+            git fetch -q --depth 1 origin "$b"
+            name=$(git log -1 --format=%s FETCH_HEAD | tr -cd 'A-Za-z0-9 ' | awk '{print $NF}')_$(git rev-parse --short FETCH_HEAD)
+            mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; folders+=("builds/$name")
+          done
+          node .github/speed.mjs out "$MAPS" "${folders[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: speed, path: out, retention-days: 14 }
