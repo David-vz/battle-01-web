@@ -9,6 +9,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
+// Things to try in the page without a new build: TRY=corner. Direct3D gives a value that is the same all over a triangle through an extra step
+// (a geometry shader), unless the page says that the first corner's value counts.
+const TRY = { corner: `<script>{const own=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(...a){const gl=own.apply(this,a),e=a[0]==="webgl2"&&gl&&gl.getExtension("WEBGL_provoking_vertex");if(e)e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);return gl}}</script>` };
 const [out, maps, ...builds] = process.argv.slice(2);
 const chrome = process.env.CHROME || ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -26,7 +29,7 @@ async function serve(folder) {
     answer.writeHead(200, { "Content-Type": kinds[file.split(".").pop()] || "application/octet-stream" });
     // A picture of 160x90 dots, unless FULL=1: a machine without a graphics card fills the dots with its processor, and that would hide everything else.
     const small = process.env.FULL ? "" : "<script>for (const [k, v] of [['innerWidth', 160], ['innerHeight', 90]]) Object.defineProperty(window, k, {get: () => v});</script>";
-    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small));
+    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small + (TRY[process.env.TRY] || "")));
     createReadStream(file).pipe(answer);
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
@@ -62,10 +65,10 @@ async function open(address, port, first = async () => {}) {
 }
 
 // The browser's own recording of what its threads do.
-async function record(browser, kinds, keep = "recordUntilFull") {
+async function record(browser, kinds, keep = "long") {
   const events = []; let done; const end = new Promise(r => done = r);
   browser.heard = d => { if (d.method === "Tracing.dataCollected") events.push(...d.params.value); if (d.method === "Tracing.tracingComplete") done(); };
-  await browser.ask("Tracing.start", { transferMode: "ReportEvents", traceConfig: { recordMode: keep, traceBufferSizeInKb: keep === "recordUntilFull" ? 600000 : 60000, includedCategories: kinds, excludedCategories: ["*"] } });
+  await browser.ask("Tracing.start", { transferMode: "ReportEvents", traceConfig: { recordMode: "recordContinuously", traceBufferSizeInKb: keep === "long" ? 400000 : 60000, includedCategories: kinds, excludedCategories: ["*"] } });
   return { events, stop: async () => { await browser.ask("Tracing.end"); await Promise.race([end, wait(60000)]); return events; } };
 }
 
@@ -100,9 +103,12 @@ async function measure(build, map, port) {
     const tape = await record(it.browser, ["toplevel", "blink.user_timing"]);
     await it.page.value("performance.mark('zero:' + Date.now())");
     while (!server.report) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(500); }
+    await it.page.value("performance.mark('zero:' + Date.now())");
     const events = await tape.stop();
+    const times = events.filter(e => e.ts > 0).map(e => e.ts); let a = Infinity, z = 0; for (const t of times) { if (t < a) a = t; if (t > z) z = t; }
+    console.log(`recording: ${events.length} events over ${((z - a) / 1e6).toFixed(1)} s, with thread times: ${events.some(e => e.tdur > 0)}`);
     if (server.report.seen) { globalThis.turn = (globalThis.turn || 0) + 1; return null; } // The title showed the same map: its first start would not be one.
-    const mark = events.find(e => String(e.name).startsWith("zero:")), zero = mark ? mark.ts - 1000 * +mark.name.slice(5) : 0;
+    const mark = events.findLast(e => String(e.name).startsWith("zero:")), zero = mark ? mark.ts - 1000 * +mark.name.slice(5) : 0;
     let threads = []; const m = server.report.maps[0], rows = [...m.worst.map((r, k) => ["place " + (k + 1), r]), ["play", m.play]].map(([name, r]) => {
       const n = r.full.ms.length, at = t => t * 1e6 + zero, g = work(events, "CrGpuMain", at(r.from), at(r.to)), p = work(events, "CrRendererMain", at(r.from), at(r.to));
       if (name === "play") threads = busiest(events, at(r.from), at(r.to), n);
@@ -117,7 +123,7 @@ async function measure(build, map, port) {
 async function detail(build, map, port) {
   const server = await serve(build); let tape;
   const it = await open(`${server.address}?bench&quick&maps=${map}&seed=8`, port, async (page, browser) => {
-    tape = await record(browser, ["blink.user_timing", "disabled-by-default-cb_command", "disabled-by-default-gpu.angle", "gpu.angle"], "recordContinuously");
+    tape = await record(browser, ["blink.user_timing", "disabled-by-default-cb_command", "disabled-by-default-gpu.angle", "gpu.angle"], "short");
     await page.ask("Page.addScriptToEvaluateOnNewDocument", { source: "(function f(){performance.mark('frame');const b=window.bench;if(b&&!b.count){b.count=[];const own=b.begin;b.begin=()=>{b.count.push(0);own()}}requestAnimationFrame(f)})()" });
   });
   try {

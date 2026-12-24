@@ -5,6 +5,7 @@ on:
     inputs:
       builds: { description: "Commits of this repo to compare, old first", default: "" }
       maps: { description: "Maps, such as 0,3", default: "0" }
+      try: { description: "corner: with the first corner's value", default: "" }
       detail: { description: "1: also which commands cost the most", default: "" }
   push:
     paths: [".github/**"]
@@ -24,7 +25,8 @@ jobs:
         env:
           BUILDS: ${{ inputs.builds || github.sha }}
           MAPS: ${{ inputs.maps || '0' }}
-          DETAIL: ${{ inputs.detail || (github.event_name == 'push' && '1') || '' }}
+          DETAIL: ${{ inputs.detail }}
+          TRY: ${{ inputs.try }}
         run: |
           folders=()
           for b in $BUILDS; do
