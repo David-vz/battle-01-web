@@ -169,10 +169,11 @@ async function inside(build, map, port) {
 }
 
 // What happens until the title is there: how long the page waits for each kind of WebGL command, above all for shaders, and what that adds up to.
-const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window.waits = {rows: [], by: {}, slow: [], wasm: 0, programs: []}, at = new WeakMap(), kind = new WeakMap(), now = () => performance.now(), text = new WeakMap(), of = new WeakMap();
+const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window.waits = {rows: [], by: {}, slow: [], wasm: 0, programs: [], ext: [], ctx: null}, at = new WeakMap(), kind = new WeakMap(), now = () => performance.now(), text = new WeakMap(), of = new WeakMap();
+  const own = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (...a) { const r = own.apply(this, a); if (r && a[0] === "webgl2") { log.ctx ??= a[1] || {}; log.ctx = a[1] || {}; log.ext.length = 0; } return r; };
   for (const n of Object.getOwnPropertyNames(P)) { const d = Object.getOwnPropertyDescriptor(P, n); if (!d || typeof d.value !== "function") continue; const f = d.value;
     P[n] = function (...a) { const t = now(), r = f.apply(this, a), ms = now() - t, o = log.by[n] ??= {n: 0, ms: 0, worst: 0}; o.n++; o.ms += ms; if (ms > o.worst) o.worst = ms;
-      if (n === "createShader") kind.set(r, a[0] === 35633 ? 0 : 1); if (n === "shaderSource") text.set(a[0], a[1]); if (n === "bindAttribLocation") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))[a[2]] = a[1]; if (n === "transformFeedbackVaryings") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))["*"] = [a[1], a[2]];
+      if (n === "getExtension") log.ext.push(a[0]); if (n === "createShader") kind.set(r, a[0] === 35633 ? 0 : 1); if (n === "shaderSource") text.set(a[0], a[1]); if (n === "bindAttribLocation") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))[a[2]] = a[1]; if (n === "transformFeedbackVaryings") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))["*"] = [a[1], a[2]];
       if (n === "linkProgram") log.programs.push([(of.get(a[0]) || []).sort((x, y) => kind.get(x) - kind.get(y)).map(s => text.get(s)), at.get(a[0]) || {}, Math.round(t)]); if (n === "attachShader") (of.get(a[0]) || of.set(a[0], []).get(a[0])).push(a[1]);
       if (ms > 40) { const p = of.get(a[0]) || [a[0]], src = p.map(s => text.get(s) || "").join(""); log.slow.push([Math.round(ms), n, src.length, [...src.matchAll(/#define (MODE_\\w+|DISABLE_\\w+|USE_\\w+|BASE_PASS|ADDITIVE_\\w+)/g)].map(m => m[1]).slice(0, 12).join(" "), (src.match(/m_[a-z_]+/g) || []).filter((x, k, l) => l.indexOf(x) === k).slice(0, 8).join(" ")]); }
       return r; }; }
@@ -180,14 +181,14 @@ const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window
   setInterval(() => log.rows.push([Math.round(now()), (log.by.linkProgram || {n: 0}).n, Math.round(Object.values(log.by).reduce((s, o) => s + o.ms, 0))]), 500); }</script>`;
 // The same programs once more, but all at once and before the game starts, in a context of their own. The browser keeps what comes out.
 const EARLY = `<script>window.early = (async () => { const own = fetch; window.fetch = async (...a) => { await window.early; return own(...a); }; const t = performance.now();
-    const list = await (await own("early.json")).json(), gl = document.createElement("canvas").getContext("webgl2"), more = gl.getExtension("KHR_parallel_shader_compile"); for (const e of gl.getSupportedExtensions()) if (e !== "WEBGL_lose_context") gl.getExtension(e);
+    const {list, ext, ctx} = await (await own("early.json")).json(), gl = document.createElement("canvas").getContext("webgl2", ctx); for (const e of ext) gl.getExtension(e); const more = gl.getExtension("KHR_parallel_shader_compile");
     const all = list.map(([src, at]) => { const p = gl.createProgram(); src.forEach((x, k) => { const s = gl.createShader(k ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(s, x); gl.compileShader(s); gl.attachShader(p, s); });
       for (const [n, k] of Object.entries(at)) n === "*" ? gl.transformFeedbackVaryings(p, k[0], k[1]) : gl.bindAttribLocation(p, k, n); gl.linkProgram(p); return p; });
     gl.flush(); while (more && !all.every(p => gl.getProgramParameter(p, more.COMPLETION_STATUS_KHR))) await new Promise(r => setTimeout(r, 30));
-    const bad = all.filter(p => !gl.getProgramParameter(p, gl.LINK_STATUS)).length; window.earlier = [all.length, bad, Math.round(performance.now() - t), !!more]; for (const p of all) gl.deleteProgram(p); if (window.waits) { waits.by = {}; waits.programs.length = 0; } })();</script>`;
+    const bad = all.filter(p => !gl.getProgramParameter(p, gl.LINK_STATUS)).length; window.earlier = [all.length, bad, Math.round(performance.now() - t), !!more]; for (const p of all) gl.deleteProgram(p); if (window.waits) { waits.by = {}; waits.programs.length = 0; waits.rows.length = 0; } })();</script>`;
 async function first(build, port, list) {
   TRY.waits = WAITS + (list ? EARLY : "");
-  const server = await serve(build.split("+")[0] + "+waits"); server.early = list && JSON.stringify(list); const it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9`, port);
+  const server = await serve(build.split("+")[0] + "+waits"); server.early = list && JSON.stringify(list); if (list) say(`the context asks for ${JSON.stringify(list.ctx)} and ${list.ext.length} extensions: ${list.ext.join(" ")}`); const it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9`, port);
   try {
     let there = 0; while (!there) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(300);
       there = await it.page.value("(() => { const s = document.getElementById('status'); return window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()"); }
@@ -199,7 +200,7 @@ async function first(build, port, list) {
     say("until the whole short test was over: command, times, ms in all, worst"); for (const [n, o] of Object.entries(w.by).sort((a, b) => b[1].ms - a[1].ms).slice(0, 14)) say(n.padEnd(28) + f(o.n, 8, 0) + f(o.ms, 10, 0) + f(o.worst, 8, 0));
     say("the longest waits: ms, command, length of the source, what it is"); for (const r of w.slow.sort((a, b) => b[0] - a[0]).slice(0, 25)) say(`${f(r[0], 6, 0)}  ${r.slice(1).join("  ").slice(0, 230)}`);
     writeFileSync(join(out, `${basename(build)}_start.json`), JSON.stringify({ title, ...w }));
-    return { title, programs: w.programs, early };
+    return { title, programs: w.programs, early, ext: w.ext, ctx: w.ctx };
   } finally { await it.stop(); server.stop(); }
 }
 
@@ -222,7 +223,7 @@ async function visits(build, port) {
 }
 
 const all = [], f = (x, n = 8, d = 1) => (x == null ? "" : x.toFixed(d)).padStart(n); let port = 9500, bad = 0;
-if (process.env.START) for (const build of builds) try { const a = await first(build, port++), b = await first(build, port++, [...new Map(a.programs.map(p => [JSON.stringify(p.slice(0, 2)), p.slice(0, 2)])).values()]); say(""); say(`title after ${f(a.title / 1000, 1)} s before, ${f(b.title / 1000, 1)} s with it, ${f((b.title - b.early[2]) / 1000, 1)} s of them after the programs`); } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.stack}`); }
+if (process.env.START) for (const build of builds) try { const a = await first(build, port++), b = await first(build, port++, { list: [...new Map(a.programs.map(p => [JSON.stringify(p.slice(0, 2)), p.slice(0, 2)])).values()], ext: a.ext, ctx: a.ctx }); say(""); say(`title after ${f(a.title / 1000, 1)} s before, ${f(b.title / 1000, 1)} s with it, ${f((b.title - b.early[2]) / 1000, 1)} s of them after the programs`); } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.stack}`); }
 if (process.env.VISITS) for (const build of builds) try { await visits(build, port); port += 2; } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.stack}`); }
 if (!process.env.PROFILE && !process.env.START && !process.env.VISITS) for (const map of maps.split(",")) for (const build of builds) {
   try {
