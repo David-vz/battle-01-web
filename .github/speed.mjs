@@ -166,8 +166,33 @@ async function inside(build, map, port) {
   } finally { await it.stop(); server.stop(); }
 }
 
+// What happens until the title is there: how long the page waits for each kind of WebGL command, above all for shaders, and what that adds up to.
+const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window.waits = {rows: [], by: {}, slow: [], wasm: 0}, now = () => performance.now(), text = new WeakMap(), of = new WeakMap();
+  for (const n of Object.getOwnPropertyNames(P)) { const d = Object.getOwnPropertyDescriptor(P, n); if (!d || typeof d.value !== "function") continue; const f = d.value;
+    P[n] = function (...a) { const t = now(), r = f.apply(this, a), ms = now() - t, o = log.by[n] ??= {n: 0, ms: 0, worst: 0}; o.n++; o.ms += ms; if (ms > o.worst) o.worst = ms;
+      if (n === "shaderSource") text.set(a[0], a[1]); if (n === "attachShader") (of.get(a[0]) || of.set(a[0], []).get(a[0])).push(a[1]);
+      if (ms > 40) { const p = of.get(a[0]) || [a[0]], src = p.map(s => text.get(s) || "").join(""); log.slow.push([Math.round(ms), n, src.length, [...src.matchAll(/#define (MODE_\\w+|DISABLE_\\w+|USE_\\w+|BASE_PASS|ADDITIVE_\\w+)/g)].map(m => m[1]).slice(0, 12).join(" "), (src.match(/m_[a-z_]+/g) || []).filter((x, k, l) => l.indexOf(x) === k).slice(0, 8).join(" ")]); }
+      return r; }; }
+  for (const n of ["instantiateStreaming", "instantiate"]) { const f = WebAssembly[n]; WebAssembly[n] = async (...a) => { const t = now(), r = await f(...a); log.wasm = [Math.round(t), Math.round(now())]; return r; }; }
+  setInterval(() => log.rows.push([Math.round(now()), (log.by.linkProgram || {n: 0}).n, Math.round(Object.values(log.by).reduce((s, o) => s + o.ms, 0))]), 500); }</script>`;
+async function first(build, port) {
+  TRY.waits = WAITS;
+  const server = await serve(build.split("+")[0] + "+waits"), it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9`, port);
+  try {
+    let there = 0; while (!there) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(300);
+      there = await it.page.value("(() => { const s = document.getElementById('status'); return window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()"); }
+    while (!server.report) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(500); }
+    const w = JSON.parse(await it.page.value("JSON.stringify(waits)")), title = server.report.title_ms, at = w.rows.findLast(r => r[0] <= title) || [0, 0, 0];
+    say(""); say(`build ${basename(build)}: title after ${f(title / 1000, 1)} s. Engine code compiled between ${w.wasm.join(" and ")} ms. Until the title ${at[1]} shader programs, the page waited ${f(at[2] / 1000, 1)} s for WebGL in all`);
+    say("until the whole short test was over: command, times, ms in all, worst"); for (const [n, o] of Object.entries(w.by).sort((a, b) => b[1].ms - a[1].ms).slice(0, 14)) say(n.padEnd(28) + f(o.n, 8, 0) + f(o.ms, 10, 0) + f(o.worst, 8, 0));
+    say("the longest waits: ms, command, length of the source, what it is"); for (const r of w.slow.sort((a, b) => b[0] - a[0]).slice(0, 25)) say(`${f(r[0], 6, 0)}  ${r.slice(1).join("  ").slice(0, 230)}`);
+    writeFileSync(join(out, `${basename(build)}_start.json`), JSON.stringify({ title, ...w }));
+  } finally { await it.stop(); server.stop(); }
+}
+
 const all = [], f = (x, n = 8, d = 1) => (x == null ? "" : x.toFixed(d)).padStart(n); let port = 9500, bad = 0;
-if (!process.env.PROFILE) for (const map of maps.split(",")) for (const build of builds) {
+if (process.env.START) for (const build of builds) try { await first(build, port++); } catch (e) { bad = 1; say(`build ${basename(build)}: FAIL ${e.message}`); }
+if (!process.env.PROFILE && !process.env.START) for (const map of maps.split(",")) for (const build of builds) {
   try {
     let r = null; for (let k = 0; k < 4 && !r; k++) r = await measure(build, map, port++);
     if (!r) throw new Error("the title was always on the same map");

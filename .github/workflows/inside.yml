@@ -5,6 +5,7 @@ on:
     inputs:
       builds: { description: "Commits of this repo", default: "" }
       maps: { description: "One map, 0 to 4", default: "0" }
+      what: { description: "start (what the start waits for), inside, or both", default: "both" }
 permissions:
   contents: read
 jobs:
@@ -21,6 +22,7 @@ jobs:
         env:
           BUILDS: ${{ inputs.builds || github.sha }}
           MAPS: ${{ inputs.maps || '0' }}
+          WHAT: ${{ inputs.what || 'both' }}
         run: |
           folders=()
           for c in $BUILDS; do
@@ -28,7 +30,8 @@ jobs:
             name=$(git log -1 --format=%s FETCH_HEAD | tr -cd 'A-Za-z0-9 ' | awk '{print $NF}')
             mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; folders+=("builds/$name")
           done
-          PROFILE=tool/profile.dll node .github/speed.mjs out "$MAPS" "${folders[@]}"
+          [ "$WHAT" = inside ] || START=1 node .github/speed.mjs out "$MAPS" "${folders[@]}"
+          [ "$WHAT" = start ] || PROFILE=tool/profile.dll node .github/speed.mjs out "$MAPS" "${folders[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: inside, path: out, retention-days: 14 }

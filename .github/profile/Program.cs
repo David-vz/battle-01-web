@@ -22,6 +22,11 @@ var main = samples.Where(s => Angle(s.Stack)).GroupBy(s => s.ThreadID).MaxBy(g =
 var mine = samples.Where(s => s.ThreadID == main).ToList();
 double ms = log.SampleProfileInterval.TotalMilliseconds;
 Console.WriteLine($"{samples.Count} notes in the graphics process, {mine.Count} of them in the thread that talks to Direct3D: {mine.Count * ms / frames:F2} ms a frame, over {frames} frames");
+if (mine.Count == 0) {
+    Console.WriteLine($"{samples.Count(x => x.Stack == null)} notes without a stack. Lost: {log.EventsLost}. Libraries of the process: {string.Join(", ", gpu.LoadedModules.Select(m => m.Name).Take(60))}");
+    foreach (var g in samples.GroupBy(x => x.Stack?.CodeAddress.ModuleName ?? "none").OrderByDescending(g => g.Count()).Take(12)) Console.WriteLine($"{g.Count(),7} {g.Key}");
+    foreach (var p in log.Processes.OrderByDescending(p => p.CPUMSec).Take(8)) Console.WriteLine($"{p.ProcessID} {p.Name} {p.CPUMSec:F0} ms, {p.LoadedModules.Count()} libraries, {(p.CommandLine ?? "").Length} letters of command line");
+}
 Environment.SetEnvironmentVariable("_NT_SYMBOL_PATH", "");
 using var reader = new SymbolReader(TextWriter.Null, @"SRV*C:\sym*https://msdl.microsoft.com/download/symbols;SRV*C:\sym*https://chromium-browser-symsrv.commondatastorage.googleapis.com") { SecurityCheck = _ => true };
 foreach (var module in gpu.LoadedModules.Where(m => new[] { "libGLESv2", "d3d11", "d3d10warp", "ntdll", "ucrtbase", "D3D12Core", "d3d11on12", "dxgi" }.Contains(m.Name, StringComparer.OrdinalIgnoreCase)))
