@@ -24,7 +24,9 @@ async function serve(folder) {
     const file = join(folder, new URL(ask.url, "http://x").pathname.replace(/\.\./g, "").slice(1) || "index.html");
     if (!existsSync(file)) return answer.writeHead(404).end();
     answer.writeHead(200, { "Content-Type": kinds[file.split(".").pop()] || "application/octet-stream" });
-    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]'));
+    // A picture of 160x90 dots, unless FULL=1: a machine without a graphics card fills the dots with its processor, and that would hide everything else.
+    const small = process.env.FULL ? "" : "<script>for (const [k, v] of [['innerWidth', 160], ['innerHeight', 90]]) Object.defineProperty(window, k, {get: () => v});</script>";
+    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small));
     createReadStream(file).pipe(answer);
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
@@ -41,7 +43,7 @@ async function connect(address) {
   return me;
 }
 
-async function open(address, port) {
+async function open(address, port, first = async () => {}) {
   const home = mkdtempSync(join(tmpdir(), "speed-"));
   const angle = process.env.ANGLE || (process.platform === "darwin" ? "metal" : "d3d11-warp");
   const kid = spawn(chrome, ["--headless=new", "--mute-audio", "--no-first-run", "--window-size=1280,807", `--use-angle=${angle}`, "--ignore-gpu-blocklist", "--disable-gpu-watchdog",
@@ -54,15 +56,16 @@ async function open(address, port) {
   page.heard = d => { if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.text); if (d.method === "Runtime.consoleAPICalled" && d.params.type === "error") errors.push(d.params.args.map(a => a.value).join(" ").slice(0, 200)); };
   await page.ask("Runtime.enable"); await page.ask("Page.enable");
   const stop = async () => { kid.kill(); await wait(1000); try { rmSync(home, { recursive: true, force: true }); } catch {} };
+  await first(page, browser);
   await page.ask("Page.navigate", { url: address });
   return { page, browser, errors, stop, version: whole.Browser };
 }
 
 // The browser's own recording of what its threads do.
-async function record(browser, kinds) {
+async function record(browser, kinds, keep = "recordUntilFull") {
   const events = []; let done; const end = new Promise(r => done = r);
   browser.heard = d => { if (d.method === "Tracing.dataCollected") events.push(...d.params.value); if (d.method === "Tracing.tracingComplete") done(); };
-  await browser.ask("Tracing.start", { transferMode: "ReportEvents", traceConfig: { recordMode: "recordUntilFull", traceBufferSizeInKb: 600000, includedCategories: kinds, excludedCategories: ["*"] } });
+  await browser.ask("Tracing.start", { transferMode: "ReportEvents", traceConfig: { recordMode: keep, traceBufferSizeInKb: keep === "recordUntilFull" ? 600000 : 60000, includedCategories: kinds, excludedCategories: ["*"] } });
   return { events, stop: async () => { await browser.ask("Tracing.end"); await Promise.race([end, wait(60000)]); return events; } };
 }
 
@@ -80,6 +83,17 @@ function work(events, name, from, to) {
   return { own: own / 1000, wall: wall / 1000 };
 }
 
+// The threads that worked most, with their milliseconds a frame.
+function busiest(events, from, to, frames) {
+  const names = {}; for (const e of events) if (e.ph === "M" && e.name === "thread_name") names[e.pid + "/" + e.tid] = e.args.name;
+  const out = {}, until = {};
+  for (const e of events.filter(e => e.ph === "X" && e.ts >= from && e.ts <= to).sort((a, b) => a.ts - b.ts)) {
+    const id = e.pid + "/" + e.tid; if (e.ts < (until[id] || 0)) continue; until[id] = e.ts + (e.dur || 0);
+    const o = out[id] ??= { thread: names[id] || id, own: 0, wall: 0, jobs: 0 }; o.own += (e.tdur || 0) / 1000 / frames; o.wall += (e.dur || 0) / 1000 / frames; o.jobs++;
+  }
+  return Object.values(out).sort((a, b) => b.wall - a.wall).slice(0, 8);
+}
+
 async function measure(build, map, port) {
   const server = await serve(build), it = await open(`${server.address}?bench&fresh&quick&maps=${map}&seed=${7 + (globalThis.turn || 0)}`, port);
   try {
@@ -89,32 +103,39 @@ async function measure(build, map, port) {
     const events = await tape.stop();
     if (server.report.seen) { globalThis.turn = (globalThis.turn || 0) + 1; return null; } // The title showed the same map: its first start would not be one.
     const mark = events.find(e => String(e.name).startsWith("zero:")), zero = mark ? mark.ts - 1000 * +mark.name.slice(5) : 0;
-    const m = server.report.maps[0], rows = [...m.worst.map((r, k) => ["place " + (k + 1), r]), ["play", m.play]].map(([name, r]) => {
+    let threads = []; const m = server.report.maps[0], rows = [...m.worst.map((r, k) => ["place " + (k + 1), r]), ["play", m.play]].map(([name, r]) => {
       const n = r.full.ms.length, at = t => t * 1e6 + zero, g = work(events, "CrGpuMain", at(r.from), at(r.to)), p = work(events, "CrRendererMain", at(r.from), at(r.to));
+      if (name === "play") threads = busiest(events, at(r.from), at(r.to), n);
       return { name, frames: n, frame: r.ms.mean, middle: r.ms.mid, slow: r.ms.slow, page: r.work?.mean, drawing: r.drawing.mean, graphics: g.own / n, graphics_wall: g.wall / n, page_own: p.own / n, card: r.card?.mean, draws: r.draws.mid, triangles: r.triangles.mid };
     });
-    return { build: basename(build), map: +map, version: it.version, card: server.report.card, title: server.report.title_ms, start: m.first.ms, after: m.first.then_worst_ms, again: m.again.ms, rows };
+    return { build: basename(build), map: +map, version: it.version, card: server.report.card, title: server.report.title_ms, start: m.first.ms, after: m.first.then_worst_ms, again: m.again.ms, rows, threads };
   } finally { await it.stop(); server.stop(); }
 }
 
-// Which kinds of command keep the graphics thread busy: a few seconds of a heavy place, every command timed. The timing itself costs, so only compare them with each other.
+// Which kinds of command keep the graphics thread busy in a heavy place: every command timed. The timing itself costs, so only compare them with each other.
+// The browser only does this for pages opened while it already records, so it records from the start and keeps just the end.
 async function detail(build, map, port) {
-  const server = await serve(build), it = await open(`${server.address}?bench&quick&maps=${map}&seed=8`, port);
+  const server = await serve(build); let tape;
+  const it = await open(`${server.address}?bench&quick&maps=${map}&seed=8`, port, async (page, browser) => {
+    tape = await record(browser, ["blink.user_timing", "disabled-by-default-cb_command", "disabled-by-default-gpu.angle", "gpu.angle"], "recordContinuously");
+    await page.ask("Page.addScriptToEvaluateOnNewDocument", { source: "(function f(){performance.mark('frame');const b=window.bench;if(b&&!b.count){b.count=[];const own=b.begin;b.begin=()=>{b.count.push(0);own()}}requestAnimationFrame(f)})()" });
+  });
   try {
-    let seen = 0, was = false;
-    while (seen < 2) { if (server.report || Date.now() - started > LIMIT) throw new Error("no heavy place came"); const on = await it.page.value("!!(window.bench && bench.on)"); if (on && !was) seen++; was = on; await wait(40); }
-    const before = await it.page.value("bench.work.length"), tape = await record(it.browser, ["toplevel", "disabled-by-default-cb_command", "disabled-by-default-gpu.angle", "gpu.angle", "gpu"]);
-    await wait(2500);
-    const frames = await it.page.value("bench.work.length") - before, shot = await it.page.ask("Page.captureScreenshot", { format: "jpeg", quality: 75 }), events = await tape.stop();
+    while (!(await it.page.value("(window.bench && bench.count || []).length") >= 3)) { if (server.report || Date.now() - started > LIMIT) throw new Error("no heavy place came"); await wait(40); }
+    await wait(+process.env.LOOK || 1000);
+    const events = await tape.stop(), shot = await it.page.ask("Page.captureScreenshot", { format: "jpeg", quality: 75 });
     if (shot.data) writeFileSync(join(out, `${basename(build)}_map${map}.jpg`), Buffer.from(shot.data, "base64"));
-    const who = new Set(events.filter(e => e.ph === "M" && e.name === "thread_name" && e.args.name === "CrGpuMain").map(e => e.pid + "/" + e.tid)), sum = {}, open_ = {};
-    for (const e of events.filter(e => who.has(e.pid + "/" + e.tid)).sort((a, b) => a.ts - b.ts)) {
-      const add = (name, dur) => { const s = sum[name] ??= { n: 0, ms: 0 }; s.n++; s.ms += dur / 1000; };
+    const who = new Set(events.filter(e => e.ph === "M" && e.name === "thread_name" && e.args.name === "CrGpuMain").map(e => e.pid + "/" + e.tid)), sum = {}, stack = [];
+    const mine = events.filter(e => who.has(e.pid + "/" + e.tid) && "XBE".includes(e.ph)).sort((a, b) => a.ts - b.ts);
+    if (!mine.length) throw new Error("nothing recorded");
+    const from = mine[0].ts, to = mine.at(-1).ts, frames = Math.max(1, events.filter(e => e.name === "frame" && e.ts >= from && e.ts <= to).length);
+    const add = (name, us) => { const s = sum[name] ??= { n: 0, ms: 0 }; s.n++; s.ms += us / 1000; };
+    for (const e of mine) {
       if (e.ph === "X") add(e.name, e.dur || 0);
-      if (e.ph === "B") (open_[e.tid] ??= []).push(e);
-      if (e.ph === "E") { const b = open_[e.tid]?.pop(); if (b) add(b.name, e.ts - b.ts); }
+      if (e.ph === "B") stack.push(e);
+      if (e.ph === "E") { const b = stack.pop(); if (b) add(b.name, e.ts - b.ts); }
     }
-    return { frames, kinds: Object.entries(sum).map(([name, s]) => ({ name, ...s })).sort((a, b) => b.ms - a.ms).slice(0, 45) };
+    return { frames, kinds: Object.entries(sum).map(([name, s]) => ({ name, ...s })).sort((a, b) => b.ms - a.ms).slice(0, 60) };
   } finally { await it.stop(); server.stop(); }
 }
 
@@ -128,6 +149,7 @@ if (process.env.DETAIL !== "only") for (const map of maps.split(",")) for (const
     say(""); say(`build ${r.build}, map ${r.map}:   title after ${f(r.title / 1000, 1)} s, a round starts in ${f(r.start, 1, 0)} ms, slowest frame after it ${f(r.after, 1, 0)} ms`);
     say("            frame ms   slow 1%   page ms   drawing  graphics    (wall)     draws triangles");
     for (const w of r.rows) say(w.name.padEnd(10) + f(w.frame, 10) + f(w.slow, 10) + f(w.page, 10) + f(w.drawing, 10) + f(w.graphics, 10) + f(w.graphics_wall, 10) + f(w.draws, 10, 0) + f(w.triangles, 10, 0));
+    say("threads at work in play, ms a frame (on the processor / with waiting): " + r.threads.map(t => `${t.thread} ${t.own.toFixed(1)}/${t.wall.toFixed(1)}`).join(", "));
   } catch (e) { bad = 1; say(`build ${basename(build)}, map ${map}: FAIL ${e.message}`); }
   writeFileSync(join(out, "speed.json"), JSON.stringify(all));
 }
@@ -136,7 +158,7 @@ if (process.env.DETAIL) for (const build of builds) {
     const d = await detail(build, maps.split(",")[0], port++);
     writeFileSync(join(out, `${basename(build)}_kinds.json`), JSON.stringify(d));
     say(""); say(`build ${basename(build)}: what the graphics thread does in one frame (${d.frames} frames, every command timed)`);
-    say("            ms    times  what"); for (const k of d.kinds.slice(0, 32)) say(f(k.ms / Math.max(d.frames, 1), 14, 3) + f(k.n / Math.max(d.frames, 1), 9) + "  " + k.name);
+    say("            ms    times  what"); for (const k of d.kinds.slice(0, 40)) say(f(k.ms / Math.max(d.frames, 1), 14, 3) + f(k.n / Math.max(d.frames, 1), 9) + "  " + k.name);
   } catch (e) { say(`build ${basename(build)}: no details: ${e.message}`); }
 }
 process.exit(bad);

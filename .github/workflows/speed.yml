@@ -24,7 +24,7 @@ jobs:
         env:
           BUILDS: ${{ inputs.builds || github.sha }}
           MAPS: ${{ inputs.maps || '0' }}
-          DETAIL: ${{ inputs.detail }}
+          DETAIL: ${{ inputs.detail || (github.event_name == 'push' && '1') || '' }}
         run: |
           folders=()
           for b in $BUILDS; do
