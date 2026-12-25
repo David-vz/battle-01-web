@@ -169,11 +169,11 @@ async function inside(build, map, port) {
 }
 
 // What happens until the title is there: how long the page waits for each kind of WebGL command, above all for shaders, and what that adds up to.
-const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window.waits = {rows: [], by: {}, slow: [], wasm: 0, programs: [], ext: [], ctx: null}, at = new WeakMap(), kind = new WeakMap(), now = () => performance.now(), text = new WeakMap(), of = new WeakMap();
-  const own = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (...a) { const r = own.apply(this, a); if (r && a[0] === "webgl2") { log.ctx ??= a[1] || {}; log.ctx = a[1] || {}; log.ext.length = 0; } return r; };
+const WAITS = `<script>{const P = WebGL2RenderingContext.prototype, log = window.waits = {rows: [], by: {}, slow: [], wasm: 0, programs: [], contexts: []}, at = new WeakMap(), kind = new WeakMap(), now = () => performance.now(), text = new WeakMap(), of = new WeakMap();
+  const own = HTMLCanvasElement.prototype.getContext, seen = new Map(); HTMLCanvasElement.prototype.getContext = function (...a) { const r = own.apply(this, a); if (r && a[0] === "webgl2" && !seen.has(r)) { seen.set(r, { ctx: a[1] || {}, ext: [], programs: 0 }); log.contexts = [...seen.values()]; } return r; };
   for (const n of Object.getOwnPropertyNames(P)) { const d = Object.getOwnPropertyDescriptor(P, n); if (!d || typeof d.value !== "function") continue; const f = d.value;
     P[n] = function (...a) { const t = now(), r = f.apply(this, a), ms = now() - t, o = log.by[n] ??= {n: 0, ms: 0, worst: 0}; o.n++; o.ms += ms; if (ms > o.worst) o.worst = ms;
-      if (n === "getExtension") log.ext.push(a[0]); if (n === "createShader") kind.set(r, a[0] === 35633 ? 0 : 1); if (n === "shaderSource") text.set(a[0], a[1]); if (n === "bindAttribLocation") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))[a[2]] = a[1]; if (n === "transformFeedbackVaryings") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))["*"] = [a[1], a[2]];
+      if (n === "getExtension") seen.get(this)?.ext.push(a[0]); if (n === "linkProgram" && seen.has(this)) seen.get(this).programs++; if (n === "createShader") kind.set(r, a[0] === 35633 ? 0 : 1); if (n === "shaderSource") text.set(a[0], a[1]); if (n === "bindAttribLocation") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))[a[2]] = a[1]; if (n === "transformFeedbackVaryings") (at.get(a[0]) || at.set(a[0], {}).get(a[0]))["*"] = [a[1], a[2]];
       if (n === "linkProgram") log.programs.push([(of.get(a[0]) || []).sort((x, y) => kind.get(x) - kind.get(y)).map(s => text.get(s)), at.get(a[0]) || {}, Math.round(t)]); if (n === "attachShader") (of.get(a[0]) || of.set(a[0], []).get(a[0])).push(a[1]);
       if (ms > 40) { const p = of.get(a[0]) || [a[0]], src = p.map(s => text.get(s) || "").join(""); log.slow.push([Math.round(ms), n, src.length, [...src.matchAll(/#define (MODE_\\w+|DISABLE_\\w+|USE_\\w+|BASE_PASS|ADDITIVE_\\w+)/g)].map(m => m[1]).slice(0, 12).join(" "), (src.match(/m_[a-z_]+/g) || []).filter((x, k, l) => l.indexOf(x) === k).slice(0, 8).join(" ")]); }
       return r; }; }
@@ -200,7 +200,7 @@ async function first(build, port, list) {
     say("until the whole short test was over: command, times, ms in all, worst"); for (const [n, o] of Object.entries(w.by).sort((a, b) => b[1].ms - a[1].ms).slice(0, 14)) say(n.padEnd(28) + f(o.n, 8, 0) + f(o.ms, 10, 0) + f(o.worst, 8, 0));
     say("the longest waits: ms, command, length of the source, what it is"); for (const r of w.slow.sort((a, b) => b[0] - a[0]).slice(0, 25)) say(`${f(r[0], 6, 0)}  ${r.slice(1).join("  ").slice(0, 230)}`);
     writeFileSync(join(out, `${basename(build)}_start.json`), JSON.stringify({ title, ...w }));
-    return { title, programs: w.programs, early, ext: w.ext, ctx: w.ctx };
+    return { title, early, ...w.contexts.sort((x, y) => y.programs - x.programs)[0] , programs: w.programs };
   } finally { await it.stop(); server.stop(); }
 }
 
