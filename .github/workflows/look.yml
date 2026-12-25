@@ -1,0 +1,32 @@
+# Takes pictures of the published page in Chrome on a Windows machine, to lay beside a Mac's: does Direct3D draw what the Mac draws?
+# The machine opens nothing but this repo's own page and holds nothing but the two scripts below. It has no graphics card:
+# Direct3D 11 draws in software there, exactly, but not as the driver of a real card might.
+name: look
+on:
+  workflow_dispatch:
+    inputs:
+      maps: { description: "Maps by number, 0 to 4, such as 0,3. Some minutes each", default: "0" }
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/look_frames.mjs
+            /.github/webgl_errors.mjs
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Take the pictures
+        env:
+          MAPS: ${{ inputs.maps || '0' }}
+          PAGE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: node .github/look_frames.mjs look "$PAGE" --small --maps "$MAPS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: look, path: look, retention-days: 7 }
