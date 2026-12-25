@@ -102,12 +102,14 @@ const drawn = p => solid(p) && !ahead(p), lit = p => !has(p, "MODE_UNSHADED") &&
 const PICK = {
   "people*": p => ahead(p) && lit(p) && own(p, "hatless"), "land*": p => ahead(p) && lit(p) && own(p, "snow"), "standard*": p => ahead(p) && lit(p) && own(p, "albedo_texture_size"),
   "people": p => drawn(p) && lit(p) && sun(p) && own(p, "hatless"), "land": p => drawn(p) && lit(p) && sun(p) && own(p, "snow"), "standard": p => drawn(p) && lit(p) && own(p, "albedo_texture_size"),
-  "unshaded": p => drawn(p) && has(p, "MODE_UNSHADED") && !has(p, "MODE_RENDER_DEPTH"), "shadow map": p => has(p, "RENDER_SHADOWS") && !has(p, "MODE_UNSHADED"), "2D": p => p.src[0].includes("canvas"), "sky": p => has(p, "SKY_CODE_USED") };
+  "toybox": p => drawn(p) && lit(p) && own(p, "parts"), "unshaded": p => drawn(p) && has(p, "MODE_UNSHADED") && !has(p, "MODE_RENDER_DEPTH"), "shadow map": p => has(p, "RENDER_SHADOWS") && !has(p, "MODE_UNSHADED"), "2D": p => p.src[0].includes("canvas"), "sky": p => has(p, "SKY_CODE_USED") };
 // 3. One thing left out at a time. The engine has a switch for most of it.
 const NEVER = "#version 300 es\nvoid main(){}";
 const set = (...names) => src => src.map(s => s.replace("\n", "\n" + names.filter(x => !s.includes(`#define ${x}\n`)).map(x => `#define ${x}\n`).join("")));
 const cut = (...names) => src => src.map(s => names.reduce((t, x) => t.replace(`#define ${x}\n`, "\n"), s));
-const one = src => src.map(s => s.replace("vec3 apply_tonemapping(vec3 color) {", "#define tonemapper 0\nvec3 apply_tonemapping(vec3 color) {"));
+const one = src => src.map(s => s.replace("vec3 apply_tonemapping(vec3 color) {", "vec3 apply_tonemapping(vec3 color) {return color;} vec3 left_out(vec3 color) {")); // As tools/export.sh does it.
+const swap = (a, b) => src => src.map(s => s.replaceAll(a, b)), bare = src => src.map(s => s.replace(/(\tfloat point_size = 1\.0;\n)[^]*?(\tgl_PointSize = point_size;)/, "$1$2"));
+const straight = swap("transpose(inverse(mat3(model_matrix)))", "mat3(model_matrix)"), untangled = swap("axis_angle_to_tbn(axis, angle, tangent, binormal, normal);", "tangent = binormal = axis;");
 const hollow = s => s.replace("void main() {", "void main() {}\nvoid left_out() {"), room = src => src.map(s => s.replace("#define MAX_FORWARD_LIGHTS 8u", "#define MAX_FORWARD_LIGHTS 1u"));
 // The same shader without the parts that are switched off by #ifdef, and without remarks. Anything it doesn't know: the text as it was.
 function strip(text) {
@@ -136,9 +138,10 @@ const VARY = [
   ["with round lamps in it", cut("DISABLE_LIGHT_OMNI"), "lit"], ["with spot lamps in it", cut("DISABLE_LIGHT_SPOT"), "lit"], ["with area lights in it", cut("DISABLE_LIGHT_AREA"), "lit"],
   ["without the sun and its shadow", cut("USE_ADDITIVE_LIGHTING"), "sun"], ["without the shadow", set("SHADOWS_DISABLED"), "sun"],
   ["without fog", set("FOG_DISABLED", "DISABLE_FOG"), "solid"], ["without tone curves", cut("APPLY_TONEMAPPING"), "solid"], ["only the tone curve we use", one, "solid"],
+  ["without our own vertex code", bare, "drawn"], ["without normals for stretched things", straight, "drawn"], ["without unpacking tangents", untangled, "drawn"], ["  and without those other two", src => bare(straight(untangled(src))), "drawn"],
   ["only the text that counts", src => src.map(strip)],
   ["fragment side alone", ([v, f]) => [hollow(v), f]], ["vertex side alone", ([v, f]) => [v, hollow(f)]], ["nothing at all", () => [NEVER, NEVER]] ];
-const fits = { ahead, lit: p => drawn(p) && lit(p), sun: p => drawn(p) && sun(p), solid: p => solid(p) && !has(p, "MODE_RENDER_DEPTH") };
+const fits = { ahead, drawn, lit: p => drawn(p) && lit(p), sun: p => drawn(p) && sun(p), solid: p => solid(p) && !has(p, "MODE_RENDER_DEPTH") };
 
 const chosen = Object.entries(PICK).map(([name, f]) => { const all = list.filter(f); return [name, all[all.length >> 1]]; }).filter(x => x[1]);
 let mark = Date.now() % 1e9; const fresh = src => { mark++; return src.map(s => s + `\n// ${mark}\n`); };
@@ -152,17 +155,17 @@ for (let turn = 0; turn < times; turn++) for (const [k, [what, change, only]] of
   (took[id] ??= []).push(it.build); (took["read/" + id] ??= []).push(it.read); if (it.made) kept[id] = it;
 }
 const least = id => took[id] && Math.min(...took[id]), wide = 11;
-say(); say("ms to build one program (link, both sides), the better of " + times); say("(* as Godot builds it ahead for every material, with all kinds of lamps in it. Without lamps in the game nobody ever draws with it.)"); say("".padEnd(34) + chosen.map(x => x[0].padStart(wide)).join(""));
-for (const [k, [what]] of VARY.entries()) say(what.padEnd(34) + chosen.map(([name]) => f(least(k + "/" + name), wide)).join(""));
+say(); say("ms to build one program (link, both sides), the better of " + times); say("(* as Godot builds it ahead for every material, with all kinds of lamps in it. Without lamps in the game nobody ever draws with it.)"); say("".padEnd(38) + chosen.map(x => x[0].padStart(wide)).join(""));
+for (const [k, [what]] of VARY.entries()) say(what.padEnd(38) + chosen.map(([name]) => f(least(k + "/" + name), wide)).join(""));
 const short = VARY.findIndex(v => v[0] === "only the text that counts");
-say(); say("ms to read and check the text, which comes before that every time, on later visits too"); say("".padEnd(34) + chosen.map(x => x[0].padStart(wide)).join(""));
-for (const k of [0, short]) say(VARY[k][0].padEnd(34) + chosen.map(([name]) => f(least(`read/${k}/${name}`), wide, 1)).join(""));
-say("letters, as it is".padEnd(34) + chosen.map(([, p]) => f(p.src.join("").length, wide)).join("")); say("letters that count".padEnd(34) + chosen.map(([, p]) => f(p.src.map(strip).join("").length, wide)).join(""));
+say(); say("ms to read and check the text, which comes before that every time, on later visits too"); say("".padEnd(38) + chosen.map(x => x[0].padStart(wide)).join(""));
+for (const k of [0, short]) say(VARY[k][0].padEnd(38) + chosen.map(([name]) => f(least(`read/${k}/${name}`), wide, 1)).join(""));
+say("letters, as it is".padEnd(38) + chosen.map(([, p]) => f(p.src.join("").length, wide)).join("")); say("letters that count".padEnd(38) + chosen.map(([, p]) => f(p.src.map(strip).join("").length, wide)).join(""));
 // What Direct3D made of it, where the browser tells: the number of its instructions.
 const count = text => { const m = [...(text || "").matchAll(/Approximately (\d+) instruction/g)].pop(); return m ? +m[1] : null; };
 if (Object.values(kept).some(it => it.made.some(count))) for (const side of [0, 1]) {
   say(); say(`instructions Direct3D made, ${["vertex", "fragment"][side]} side`);
-  for (const [k, [what]] of VARY.entries()) say(what.padEnd(34) + chosen.map(([name]) => f(count(kept[k + "/" + name]?.made[side]), wide)).join(""));
+  for (const [k, [what]] of VARY.entries()) say(what.padEnd(38) + chosen.map(([name]) => f(count(kept[k + "/" + name]?.made[side]), wide)).join(""));
 }
 // Direct3D's compiler by itself, each side alone, where Microsoft's fxc.exe is there (Windows SDK). The browser builds both sides at the same time.
 const kits = "C:/Program Files (x86)/Windows Kits/10/bin", fxc = process.env.FXC || (existsSync(kits) ? readdirSync(kits).map(v => join(kits, v, "x64", "fxc.exe")).filter(existsSync).pop() : null);
@@ -174,20 +177,20 @@ if (fxc && Object.values(kept).some(it => inner(it.made[1]))) {
   const bare = cost("float4 main() : SV_Target { return 0; }", "ps_5_0").ms ?? 0; let why;
   for (const [id, it] of Object.entries(kept)) for (const side of [0, 1]) { const text = inner(it.made[side]); if (!text || Date.now() - since > 100000) continue; const c = cost(text, ["vs_5_0", "ps_5_0"][side]); if (c.why) why = c.why; else alone[`${side}/${id}`] = [c.ms - bare, c.made]; }
   for (const side of [0, 1]) for (const [k, unit] of ["ms", "instructions"].entries()) {
-    say(); say(`fxc.exe by itself, ${["vertex", "fragment"][side]} side alone, ${unit}` + (k ? "" : ` (its own start of ${f(bare, 0)} ms is taken off)`)); say("".padEnd(34) + chosen.map(x => x[0].padStart(wide)).join(""));
-    for (const [n, [what]] of VARY.entries()) say(what.padEnd(34) + chosen.map(([name]) => f(alone[`${side}/${n}/${name}`]?.[k], wide)).join(""));
+    say(); say(`fxc.exe by itself, ${["vertex", "fragment"][side]} side alone, ${unit}` + (k ? "" : ` (its own start of ${f(bare, 0)} ms is taken off)`)); say("".padEnd(38) + chosen.map(x => x[0].padStart(wide)).join(""));
+    for (const [n, [what]] of VARY.entries()) say(what.padEnd(38) + chosen.map(([name]) => f(alone[`${side}/${n}/${name}`]?.[k], wide)).join(""));
   }
   if (why) say("some could not be built: " + why);
 }
 say(); say("the first draws with it, ms until the card has answered");
 const drew = []; for (const [, p] of chosen) drew.push(await value(`draws(${JSON.stringify(fresh(p.src))}, ${JSON.stringify(p.at)})`));
-for (const [k, what] of ["into a picture", "  the same again", "into a shadow map", "  the same again"].entries()) say(what.padEnd(34) + drew.map(d => f(d?.[k], wide)).join(""));
+for (const [k, what] of ["into a picture", "  the same again", "into a shadow map", "  the same again"].entries()) say(what.padEnd(38) + drew.map(d => f(d?.[k], wide)).join(""));
 for (const [id, it] of Object.entries(kept)) if (id.startsWith("0/") || id.startsWith("5/")) writeFileSync(join(out, id.replace(/[^a-z0-9]+/gi, "_") + ".txt"), `${it.log}\n\n==== VERTEX ====\n${it.made[0]}\n\n==== FRAGMENT ====\n${it.made[1]}`);
 
 // 4. All programs until the title, one after the other: as they are, with the ones nobody draws with left empty, and that all at once.
 const whole = async (name, change) => {
-  let ms = 0, bad = 0, read = 0; const by = {};
-  for (const p of list) { const it = await value(`build(${JSON.stringify(fresh(change(p)))}, ${JSON.stringify(p.at)}, false)`), kind = !solid(p) ? "not 3D" : (ahead(p) ? "ahead, " : "drawn, ") + (has(p, "MODE_RENDER_DEPTH") ? "depth" : lit(p) ? "lit" : "unshaded"), o = by[kind] ??= [0, 0]; ms += it.read + it.build; read += it.read; bad += !it.fine; o[0]++; o[1] += it.read + it.build; }
+  let ms = 0, bad = 0, read = 0; const by = {}, each = took["each: " + name.trim()] = [];
+  for (const p of list) { const it = await value(`build(${JSON.stringify(fresh(change(p)))}, ${JSON.stringify(p.at)}, false)`), kind = !solid(p) ? "not 3D" : (ahead(p) ? "ahead, " : "drawn, ") + (has(p, "MODE_RENDER_DEPTH") ? "depth" : lit(p) ? "lit" : "unshaded"), o = by[kind] ??= [0, 0]; each.push(it.build); ms += it.read + it.build; read += it.read; bad += !it.fine; o[0]++; o[1] += it.read + it.build; }
   say(`${name.padEnd(62)} ${f(ms / 1000, 6, 1)} s, reading ${f(read / 1000, 0, 1)}${bad ? `, ${bad} FAILED` : ""}   ` + Object.entries(by).sort((a, b) => b[1][1] - a[1][1]).map(([k, o]) => `${k}: ${o[0]} in ${f(o[1] / 1000, 0, 1)} s`).join(", "));
 };
 const spare = p => (ahead(p) ? [NEVER, NEVER] : p.src);
@@ -196,6 +199,8 @@ if (Date.now() - began < 330000) await whole("as they are", p => p.src);
 await whole("the ones nobody draws with left empty", spare);
 await whole("  and only the text that counts", p => spare(p).map(strip));
 await whole("  and only the tone curve we use", p => one(spare(p)));
+const each = took["each: the ones nobody draws with left empty"], own_names = p => [...new Set([...p.src.join("\n").matchAll(/\bm_([a-z_0-9]+)\b/g)].map(m => m[1]))].slice(0, 9).join(" ") || p.src[0].match(/#define (\w+)/)?.[1];
+say("the dearest of these, with names from their text: " + [...list.keys()].sort((a, b) => each[b] - each[a]).slice(0, 12).map(k => `${each[k].toFixed(0)} ms ${own_names(list[k])}`).join("; "));
 const all = await value(`together(${JSON.stringify(list.map(p => ({ src: fresh(spare(p)), at: p.at })))})`);
 say(`${"the ones nobody draws with left empty, all at once".padEnd(62)} ${f(all.ms / 1000, 6, 1)} s${all.bad ? `, ${all.bad} FAILED` : ""}${all.side ? "" : ", but this browser can't work side by side"}`);
 writeFileSync(join(out, "took.json"), JSON.stringify(took));
