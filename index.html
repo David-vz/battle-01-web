@@ -110,13 +110,13 @@ body {
 		</div>
 
 		<script>
-const OTHER_ENGINE = new URLSearchParams(location.search).get("engine") === "new" ? "new" : ""; // Two engines lie here, see tools/export.sh.
+const OTHER_ENGINE = new URLSearchParams(location.search).get("engine") === "official" ? "official" : ""; // Two engines lie here, see tools/export.sh.
 document.write(`<script src="${OTHER_ENGINE || "index"}.js"><\/script>`);
 		</script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":49189092,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":31389420,"index.wasm":35006362},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
-if (OTHER_ENGINE) Object.assign(GODOT_CONFIG, { executable: OTHER_ENGINE, mainPack: "index.pck", fileSizes: { ...GODOT_CONFIG.fileSizes, "new.wasm": 34987537 } });
+if (OTHER_ENGINE) Object.assign(GODOT_CONFIG, { executable: OTHER_ENGINE, mainPack: "index.pck", fileSizes: { ...GODOT_CONFIG.fileSizes, "official.wasm": 32012415 } });
 const engine = new Engine(GODOT_CONFIG);
 
 (function () {
