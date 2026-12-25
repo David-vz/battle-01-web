@@ -11,7 +11,9 @@ import { basename, join } from "node:path";
 
 // Things to try in the page without a new build: <folder>+corner. Direct3D gives a value that is the same all over a triangle through an extra step
 // (a geometry shader), unless the page says that the first corner's value counts.
-const TRY = { corner: `<script>{const own=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(...a){const gl=own.apply(this,a),e=a[0]==="webgl2"&&gl&&gl.getExtension("WEBGL_provoking_vertex");if(e)e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);return gl}}</script>` };
+const TRY = { corner: `<script>{const own=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(...a){const gl=own.apply(this,a),e=a[0]==="webgl2"&&gl&&gl.getExtension("WEBGL_provoking_vertex");if(e)e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);return gl}}</script>`,
+  // Godot builds a version of every material's shader ahead that has code for every kind of lamp in it, 0.9 s each on Windows. A game without lamps never draws with it. This hands the browser an empty one instead.
+  empty: String.raw`<script>{const own=WebGL2RenderingContext.prototype.shaderSource;WebGL2RenderingContext.prototype.shaderSource=function(s,t){own.call(this,s,t.includes("#define MAX_FORWARD_LIGHTS")&&!t.includes("#define DISABLE_LIGHT_AREA")?"#version 300 es\nvoid main(){}":t)}}</script>` };
 const [out, maps, ...builds] = process.argv.slice(2);
 const chrome = process.env.CHROME || ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -187,7 +189,7 @@ const EARLY = `<script>window.early = (async () => { const own = fetch; window.f
     gl.flush(); while (more && !all.every(p => gl.getProgramParameter(p, more.COMPLETION_STATUS_KHR))) await new Promise(r => setTimeout(r, 30));
     const bad = all.filter(p => !gl.getProgramParameter(p, gl.LINK_STATUS)).length; window.earlier = [all.length, bad, Math.round(performance.now() - t), !!more]; for (const p of all) gl.deleteProgram(p); if (window.waits) { waits.by = {}; waits.programs.length = 0; waits.rows.length = 0; } })();</script>`;
 async function first(build, port, list) {
-  TRY.waits = WAITS + (list ? EARLY : "");
+  TRY.waits = WAITS + (list ? EARLY : "") + (TRY[build.match(/\+([a-z]+)/)?.[1]] || "");
   const server = await serve(build.replace(/\+[a-z]+|(?=\?)|$/, "+waits")); server.early = list && JSON.stringify(list); if (list) say(`the context asks for ${JSON.stringify(list.ctx)} and ${list.ext.length} extensions: ${list.ext.join(" ")}`); const it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9${server.more}`, port);
   try {
     let there = 0; while (!there) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(300);
@@ -207,7 +209,7 @@ async function first(build, port, list) {
 // What the browser keeps of the programs it built: a first visit, a second one in the same browser, and one after the browser was closed and started again.
 // CACHE=<kB> makes more room for them than a browser usually has (6 MB).
 async function visits(build, port) {
-  TRY.waits = WAITS;
+  TRY.waits = WAITS + (TRY[build.match(/\+([a-z]+)/)?.[1]] || "");
   const server = await serve(build.replace(/\+[a-z]+|(?=\?)|$/, "+waits")), home = mkdtempSync(join(tmpdir(), "speed-")), kb = process.env.CACHE, own = { home, more: kb ? [`--gpu-program-cache-size-kb=${kb}`, `--gpu-disk-cache-size-kb=${kb}`] : [] };
   const address = `${server.address}?bench&fresh&quick&maps=0&seed=9${server.more}`;
   const title = async it => { const over = "(() => { const s = document.getElementById('status'); return location.href !== 'about:blank' && window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()";
