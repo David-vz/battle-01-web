@@ -25,10 +25,12 @@ jobs:
           WHAT: ${{ inputs.what || 'both' }}
         run: |
           folders=()
-          for c in $BUILDS; do
+          for b in $BUILDS; do
+            c=${b%%[+?]*}; trick=${b#"$c"}
             git fetch -q --depth 1 origin "$c"
             name=$(git log -1 --format=%s FETCH_HEAD | tr -cd 'A-Za-z0-9 ' | awk '{print $NF}')
-            mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; folders+=("builds/$name")
+            [ -d "builds/$name" ] || { mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; }
+            folders+=("builds/$name$trick")
           done
           [ "$WHAT" = inside ] || START=1 node .github/speed.mjs out "$MAPS" "${folders[@]}"
           [ "$WHAT" = start ] || PROFILE=tool/profile.dll node .github/speed.mjs out "$MAPS" "${folders[@]}"

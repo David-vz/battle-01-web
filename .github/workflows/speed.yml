@@ -3,7 +3,7 @@ name: speed
 on:
   workflow_dispatch:
     inputs:
-      builds: { description: "Commits of this repo to compare on the same machine, old first. <commit>+corner tries a trick, see speed.mjs", default: "" }
+      builds: { description: "Commits of this repo to compare on the same machine, old first. <commit>?engine=new opens the page with that behind its address", default: "" }
       maps: { description: "Maps, such as 0,3", default: "0" }
       detail: { description: "1: also which commands cost the most", default: "" }
 permissions:
@@ -25,7 +25,7 @@ jobs:
         run: |
           folders=()
           for b in $BUILDS; do
-            c=${b%%+*}; trick=${b#"$c"}
+            c=${b%%[+?]*}; trick=${b#"$c"}
             git fetch -q --depth 1 origin "$c"
             name=$(git log -1 --format=%s FETCH_HEAD | tr -cd 'A-Za-z0-9 ' | awk '{print $NF}')
             [ -d "builds/$name" ] || { mkdir -p "builds/$name"; git archive FETCH_HEAD | tar -x -C "builds/$name"; }

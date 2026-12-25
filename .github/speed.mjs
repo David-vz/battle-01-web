@@ -21,7 +21,7 @@ mkdirSync(out, { recursive: true });
 
 // Serves a build. Its start page is told to count every frame as one sixtieth of a second, so every run shows the same frames.
 async function serve(build) {
-  const [folder, trick] = build.split("+");
+  const [way, more = ""] = build.split("?"), [folder, trick] = way.split("+"); // <folder>?engine=new opens the page with that behind its address.
   const kinds = { html: "text/html", js: "text/javascript", wasm: "application/wasm", png: "image/png" }, me = {};
   const server = createServer((ask, answer) => {
     if (ask.method === "POST") { let text = ""; ask.on("data", d => text += d); ask.on("end", () => { me.report = JSON.parse(text); answer.writeHead(204).end(); }); return; }
@@ -35,7 +35,7 @@ async function serve(build) {
     createReadStream(file).pipe(answer);
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
-  me.address = `http://127.0.0.1:${server.address().port}/index.html`; me.stop = () => server.close();
+  me.address = `http://127.0.0.1:${server.address().port}/index.html`; me.more = more && "&" + more; me.stop = () => server.close();
   return me;
 }
 
@@ -127,7 +127,7 @@ function used(rows, from, to) {
 }
 
 async function measure(build, map, port) {
-  const server = await serve(build), it = await open(`${server.address}?bench&fresh&quick&maps=${map}&seed=${7 + (globalThis.turn || 0)}`, port);
+  const server = await serve(build), it = await open(`${server.address}?bench&fresh&quick&maps=${map}&seed=${7 + (globalThis.turn || 0)}${server.more}`, port);
   try {
     const windows = process.platform === "win32" && watch(); if (windows) it.watch = windows;
     const tape = await record(it.browser, ["toplevel", "blink.user_timing"]);
@@ -153,7 +153,7 @@ async function measure(build, map, port) {
 // What the graphics thread does at the heaviest place, by command and by function. Windows itself takes notes of it (profile/Program.cs).
 async function inside(build, map, port) {
   const server = await serve(build);
-  const it = await open(`${server.address}?bench&maps=${map}&seed=8`, port, page => page.ask("Page.addScriptToEvaluateOnNewDocument",
+  const it = await open(`${server.address}?bench&maps=${map}&seed=8${server.more}`, port, page => page.ask("Page.addScriptToEvaluateOnNewDocument",
     { source: "(function f(){const b=window.bench;if(b&&!b.count){b.count=1;const own=b.begin;b.begin=()=>{b.count++;own()}}else requestAnimationFrame(f)})()" }));
   const tool = (words, heard = () => {}) => new Promise((r, no) => { let text = ""; const kid = spawn("dotnet", [process.env.PROFILE, ...words], { stdio: ["ignore", "pipe", "inherit"] });
     kid.stdout.on("data", d => { text += d; heard(text); }); kid.on("exit", c => (c ? no(new Error("the notes failed: " + text)) : r(text))); });
@@ -188,7 +188,7 @@ const EARLY = `<script>window.early = (async () => { const own = fetch; window.f
     const bad = all.filter(p => !gl.getProgramParameter(p, gl.LINK_STATUS)).length; window.earlier = [all.length, bad, Math.round(performance.now() - t), !!more]; for (const p of all) gl.deleteProgram(p); if (window.waits) { waits.by = {}; waits.programs.length = 0; waits.rows.length = 0; } })();</script>`;
 async function first(build, port, list) {
   TRY.waits = WAITS + (list ? EARLY : "");
-  const server = await serve(build.split("+")[0] + "+waits"); server.early = list && JSON.stringify(list); if (list) say(`the context asks for ${JSON.stringify(list.ctx)} and ${list.ext.length} extensions: ${list.ext.join(" ")}`); const it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9`, port);
+  const server = await serve(build.replace(/\+[a-z]+|(?=\?)|$/, "+waits")); server.early = list && JSON.stringify(list); if (list) say(`the context asks for ${JSON.stringify(list.ctx)} and ${list.ext.length} extensions: ${list.ext.join(" ")}`); const it = await open(`${server.address}?bench&fresh&quick&maps=0&seed=9${server.more}`, port);
   try {
     let there = 0; while (!there) { if (it.errors.length) throw new Error(it.errors[0]); if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(300);
       there = await it.page.value("(() => { const s = document.getElementById('status'); return window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()"); }
@@ -199,7 +199,7 @@ async function first(build, port, list) {
     say(""); say(`build ${basename(build)}: title after ${f(title / 1000, 1)} s. Engine code compiled between ${w.wasm.join(" and ")} ms. Until the title ${at[1]} shader programs, the page waited ${f(at[2] / 1000, 1)} s for WebGL in all`);
     say("until the whole short test was over: command, times, ms in all, worst"); for (const [n, o] of Object.entries(w.by).sort((a, b) => b[1].ms - a[1].ms).slice(0, 14)) say(n.padEnd(28) + f(o.n, 8, 0) + f(o.ms, 10, 0) + f(o.worst, 8, 0));
     say("the longest waits: ms, command, length of the source, what it is"); for (const r of w.slow.sort((a, b) => b[0] - a[0]).slice(0, 25)) say(`${f(r[0], 6, 0)}  ${r.slice(1).join("  ").slice(0, 230)}`);
-    writeFileSync(join(out, `${basename(build)}_start.json`), JSON.stringify({ title, ...w }));
+    writeFileSync(join(out, `${basename(build).replace(/\W/g, "_")}_start.json`), JSON.stringify({ title, ...w }));
     return { title, early, ...w.contexts.sort((x, y) => y.programs - x.programs)[0] , programs: w.programs };
   } finally { await it.stop(); server.stop(); }
 }
@@ -208,11 +208,11 @@ async function first(build, port, list) {
 // CACHE=<kB> makes more room for them than a browser usually has (6 MB).
 async function visits(build, port) {
   TRY.waits = WAITS;
-  const server = await serve(build.split("+")[0] + "+waits"), home = mkdtempSync(join(tmpdir(), "speed-")), kb = process.env.CACHE, own = { home, more: kb ? [`--gpu-program-cache-size-kb=${kb}`, `--gpu-disk-cache-size-kb=${kb}`] : [] };
-  const address = `${server.address}?bench&fresh&quick&maps=0&seed=9`;
+  const server = await serve(build.replace(/\+[a-z]+|(?=\?)|$/, "+waits")), home = mkdtempSync(join(tmpdir(), "speed-")), kb = process.env.CACHE, own = { home, more: kb ? [`--gpu-program-cache-size-kb=${kb}`, `--gpu-disk-cache-size-kb=${kb}`] : [] };
+  const address = `${server.address}?bench&fresh&quick&maps=0&seed=9${server.more}`;
   const title = async it => { const over = "(() => { const s = document.getElementById('status'); return location.href !== 'about:blank' && window.bench && (!s || getComputedStyle(s).visibility === 'hidden' || getComputedStyle(s).display === 'none') ? performance.now() : 0; })()";
-    for (;;) { const t = await it.page.value(over); if (it.errors.length) throw new Error(it.errors[0]); if (t) { const w = JSON.parse(await it.page.value("JSON.stringify({by: waits.by, programs: waits.programs.length})")); await wait(4000); return [t, w]; } if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(200); } };
-  const tell = (name, [t, w]) => say(`${name.padEnd(44)} title after ${f(t / 1000, 6)} s, ${f(w.programs, 4, 0)} programs, the page waited ${f(Object.values(w.by).reduce((s, o) => s + o.ms, 0) / 1000, 6)} s for WebGL`);
+    for (;;) { const t = await it.page.value(over); if (it.errors.length) throw new Error(it.errors[0]); if (t) { const w = JSON.parse(await it.page.value("JSON.stringify({by: waits.by, programs: waits.programs.length, ahead: window.early_told})")); await wait(4000); return [t, w]; } if (Date.now() - started > LIMIT) throw new Error("ran out of time"); await wait(200); } };
+  const tell = (name, [t, w]) => say(`${name.padEnd(44)} title after ${f(t / 1000, 6)} s, ${f(w.programs, 4, 0)} programs, the page waited ${f(Object.values(w.by).reduce((s, o) => s + o.ms, 0) / 1000, 6)} s for WebGL${w.ahead?.[0] ? `. Built ahead: ${w.ahead[0]} programs in ${f(w.ahead[1] / 1000, 1)} s, the game waited ${f(w.ahead[2] / 1000, 1)} s for them` : ""}`);
   let it;
   try {
     say(""); say(`build ${basename(build)}, room for programs: ${kb ? kb / 1024 + " MB" : "what Chrome gives (6 MB)"}`);
@@ -240,7 +240,7 @@ if (!process.env.PROFILE && !process.env.START && !process.env.VISITS) for (cons
   writeFileSync(join(out, "speed.json"), JSON.stringify(all));
 }
 if (process.env.PROFILE) for (const build of builds) {
-  try { const text = await inside(build, maps.split(",")[0], port++); writeFileSync(join(out, `${basename(build)}_inside.txt`), text); console.log(`\nINSIDE ${basename(build)}\n${text}`); }
+  try { const text = await inside(build, maps.split(",")[0], port++); writeFileSync(join(out, `${basename(build).replace(/\W/g, "_")}_inside.txt`), text); console.log(`\nINSIDE ${basename(build)}\n${text}`); }
   catch (e) { say(`build ${basename(build)}: nothing from inside: ${e.message}`); }
 }
 process.exit(bad);
