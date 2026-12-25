@@ -14,6 +14,9 @@ import { basename, join } from "node:path";
 const TRY = { corner: `<script>{const own=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(...a){const gl=own.apply(this,a),e=a[0]==="webgl2"&&gl&&gl.getExtension("WEBGL_provoking_vertex");if(e)e.provokingVertexWEBGL(e.FIRST_VERTEX_CONVENTION_WEBGL);return gl}}</script>`,
   // Godot builds a version of every material's shader ahead that has code for every kind of lamp in it, 0.9 s each on Windows. A game without lamps never draws with it. This hands the browser an empty one instead.
   empty: String.raw`<script>{const own=WebGL2RenderingContext.prototype.shaderSource;WebGL2RenderingContext.prototype.shaderSource=function(s,t){own.call(this,s,t.includes("#define MAX_FORWARD_LIGHTS")&&!t.includes("#define DISABLE_LIGHT_AREA")?"#version 300 es\nvoid main(){}":t)}}</script>` };
+// In releases 4 and 5 the meter behind F3 is open for a moment at the start. When it closes, it puts the browser's own requestAnimationFrame back over the clock
+// of ?bench, which then sees no frame at all. So whatever that meter changes is ignored here. Other releases have nothing to ignore.
+const KEEP = `<script>{let now=window.requestAnimationFrame;Object.defineProperty(window,"requestAnimationFrame",{configurable:true,get:()=>now,set:f=>{const m=window.meter;if(!(m&&(f===m.own||String(f).includes("m.rows.push"))))now=f}})}</script>`;
 const [out, maps, ...builds] = process.argv.slice(2);
 const chrome = process.env.CHROME || ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(existsSync);
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -33,7 +36,7 @@ async function serve(build) {
     answer.writeHead(200, { "Content-Type": kinds[file.split(".").pop()] || "application/octet-stream" });
     // A picture of 160x90 dots, unless FULL=1: a machine without a graphics card fills the dots with its processor, and that would hide everything else.
     const small = process.env.FULL ? "" : "<script>for (const [k, v] of [['innerWidth', 160], ['innerHeight', 90]]) Object.defineProperty(window, k, {get: () => v});</script>";
-    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + small + (TRY[trick] || "")));
+    if (file.endsWith("index.html")) return answer.end(readFileSync(file, "utf8").replace('"args":[]', '"args":["--fixed-fps","60"]').replace("<head>", "<head>" + KEEP + small + (TRY[trick] || "")));
     createReadStream(file).pipe(answer);
   });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
@@ -140,6 +143,7 @@ async function measure(build, map, port) {
     const times = events.filter(e => e.ts > 0).map(e => e.ts); let a = Infinity, z = 0; for (const t of times) { if (t < a) a = t; if (t > z) z = t; }
     console.log(`recording: ${events.length} events over ${((z - a) / 1e6).toFixed(1)} s, with thread times: ${events.some(e => e.tdur > 0)}`);
     if (server.report.seen) { globalThis.turn = (globalThis.turn || 0) + 1; return null; } // The title showed the same map: its first start would not be one.
+    if (!server.report.maps[0].play.full.ms.length) throw new Error("the clock of ?bench saw no frame, so there are no times. Something in the page took its place in requestAnimationFrame");
     const mark = events.findLast(e => String(e.name).startsWith("zero:")), zero = mark ? mark.ts - 1000 * +mark.name.slice(5) : 0;
     let threads = []; const m = server.report.maps[0], rows = [...m.worst.map((r, k) => ["place " + (k + 1), r]), ["play", m.play]].map(([name, r]) => {
       const n = r.full.ms.length, at = t => t * 1e6 + zero, g = work(events, "CrGpuMain", at(r.from), at(r.to)), p = work(events, "CrRendererMain", at(r.from), at(r.to));
