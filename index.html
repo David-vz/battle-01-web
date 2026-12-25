@@ -1,10 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
 	<head>
-		<meta name="made-from" content="f21bf961">
+		<meta name="made-from" content="9e27529f">
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
-		<title>Battle 01</title>
+		<title>Dingleberry Keep</title>
+		<meta property="og:type" content="website">
+		<meta property="og:url" content="https://david-vz.github.io/battle-01-web/">
+		<meta property="og:title" content="Dingleberry Keep">
+		<meta property="og:description" content="Everyone wants the Keep. Nobody remembers why.">
+		<meta property="og:image" content="https://david-vz.github.io/battle-01-web/share.jpg">
+		<meta property="og:image:width" content="1200">
+		<meta property="og:image:height" content="630">
+		<meta name="twitter:card" content="summary_large_image">
 		<style>
 html, body, #canvas {
 	margin: 0;
@@ -94,6 +102,21 @@ body {
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
 <meta name="robots" content="noindex, nofollow">
+<link rel="preload" as="image" href="first.jpg">
+<link rel="preload" as="image" href="logo.webp">
+<style>
+html { height: 100%; background: url(logo.webp) center 3% / min(80%, 78vh) auto no-repeat, #16202b url(first.jpg) bottom / cover no-repeat; }
+body { background: none; }
+#canvas { transition: opacity .01s .5s; }
+body:has(#status) #canvas { opacity: 0; }
+#status { visibility: visible; background: none; }
+#status-progress { display: block; -webkit-appearance: none; appearance: none; bottom: 40px; width: min(420px, 70%); height: 14px; border: 0; border-radius: 7px; background: #3a2417; box-shadow: 0 0 0 3px #1f130d; overflow: hidden; }
+#status-progress::-webkit-progress-bar { background: #3a2417; border-radius: 7px; }
+#status-progress::-webkit-progress-value { background: linear-gradient(#ffe08a, #ffd257 40%, #d98a22); border-radius: 7px; }
+#status-progress::-moz-progress-bar { background: linear-gradient(#ffe08a, #ffd257 40%, #d98a22); border-radius: 7px; }
+@media (max-height: 500px) { #status-progress { bottom: 14px; } }
+#status-notice { position: relative; max-width: 40rem; background: #16202bf2; border: 2px solid #d98a22; color: #fff3da; }
+</style>
 	</head>
 	<body>
 		<canvas id="canvas">
@@ -115,7 +138,7 @@ const OTHER_ENGINE = new URLSearchParams(location.search).get("engine") === "off
 document.write(`<script src="${OTHER_ENGINE || "index"}.js"><\/script>`);
 		</script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":40701508,"index.wasm":35006362},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":45582888,"index.wasm":35006362},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 if (OTHER_ENGINE) Object.assign(GODOT_CONFIG, { executable: OTHER_ENGINE, mainPack: "index.pck", fileSizes: { ...GODOT_CONFIG.fileSizes, "official.wasm": 32012415 } });
 const engine = new Engine(GODOT_CONFIG);
