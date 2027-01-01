@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 	<head>
-		<meta name="made-from" content="b40d9b6a">
+		<meta name="made-from" content="bb8b5be7">
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
 		<title>Dingleberry Keep</title>
@@ -133,12 +133,13 @@ body:has(#status) #canvas { opacity: 0; }
 			<div id="status-notice"></div>
 		</div>
 
+		<script>window.FRESH = {"index.pck": "index.pck?bb8b5be7", "index.js": "index.js?6b3dfe25cb", "index.wasm": "index.wasm?e31d6cd6d9", "index.audio.worklet.js": "index.audio.worklet.js?4bc4b5f0a3", "official.js": "official.js?26db8d48a0", "official.wasm": "official.wasm?ff9a6dd128", "official.audio.worklet.js": "official.audio.worklet.js?4bc4b5f0a3"}; // Where each file is fetched: tools/web_fresh.py</script>
 		<script>
 const OTHER_ENGINE = new URLSearchParams(location.search).get("engine") === "official" ? "official" : ""; // Two engines lie here, see tools/export.sh.
-document.write(`<script src="${OTHER_ENGINE || "index"}.js"><\/script>`);
+document.write(`<script src="${FRESH[(OTHER_ENGINE || "index") + ".js"]}"><\/script>`);
 		</script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":27122060,"index.wasm":35006362},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":28741660,"index.wasm":35006362},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 if (OTHER_ENGINE) Object.assign(GODOT_CONFIG, { executable: OTHER_ENGINE, mainPack: "index.pck", fileSizes: { ...GODOT_CONFIG.fileSizes, "official.wasm": 32012415 } });
 const engine = new Engine(GODOT_CONFIG);
